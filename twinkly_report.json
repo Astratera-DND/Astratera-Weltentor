@@ -1,0 +1,633 @@
+{
+  "tool": "twinkly_probe",
+  "python": "3.9.7",
+  "devices": [
+    {
+      "host": "192.168.178.112",
+      "discovery_id": "Twinkly_6FB315",
+      "login": "logged in",
+      "summary": {
+        "product_name": "Twinkly",
+        "hardware_version": "307",
+        "number_of_led": 600,
+        "led_profile": "RGB",
+        "movie_capacity": 2245,
+        "max_supported_led": 600,
+        "fw_family": "M",
+        "mode": "off",
+        "brightness": {
+          "value": 5,
+          "mode": "enabled"
+        },
+        "built_in_effects": 5,
+        "built_in_effect_ids": [
+          "00000000-0000-0000-0000-000000000001",
+          "00000000-0000-0000-0000-000000000002",
+          "00000000-0000-0000-0000-000000000003",
+          "00000000-0000-0000-0000-000000000004",
+          "00000000-0000-0000-0000-000000000005"
+        ],
+        "uploaded_movies": [
+          {
+            "id": 0,
+            "name": "cooldown",
+            "unique_id": "5DAD8208-2A4E-4C85-817F-35E0F0AAC892",
+            "frames_number": 60,
+            "fps": 12
+          },
+          {
+            "id": 1,
+            "name": "Explosion",
+            "unique_id": "8F3EDCC3-AC66-43CF-8C3D-37F4B90475D6",
+            "frames_number": 80,
+            "fps": 15
+          },
+          {
+            "id": 2,
+            "name": "starcalm",
+            "unique_id": "B856441C-AF5D-4A7D-8163-EB213F0C72CE",
+            "frames_number": 144,
+            "fps": 12
+          },
+          {
+            "id": 3,
+            "name": "Glass grove",
+            "unique_id": "DF0BC8B9-24A4-4EC5-9E59-805D6565438C",
+            "frames_number": 183,
+            "fps": 12
+          }
+        ],
+        "storage": {
+          "available_frames": 1764,
+          "max_capacity": 2245
+        },
+        "current_movie": {
+          "id": 0,
+          "unique_id": "5DAD8208-2A4E-4C85-817F-35E0F0AAC892",
+          "name": "cooldown",
+          "code": 1000
+        },
+        "colour_supported": true
+      },
+      "write_test": [
+        {
+          "step": "brightness 30%",
+          "ok": true,
+          "http_status": 200,
+          "answer": null
+        },
+        {
+          "step": "brightness 100%",
+          "ok": true,
+          "http_status": 200,
+          "answer": null
+        },
+        {
+          "step": "mode: colour",
+          "ok": true,
+          "http_status": 200,
+          "answer": null
+        },
+        {
+          "step": "colour red",
+          "ok": true,
+          "http_status": 200,
+          "answer": null
+        },
+        {
+          "step": "colour blue (hue/sat/value form)",
+          "ok": true,
+          "http_status": 200,
+          "answer": null
+        },
+        {
+          "step": "built-in effect 0",
+          "ok": true,
+          "http_status": 200,
+          "answer": null
+        },
+        {
+          "step": "uploaded effect 'cooldown'",
+          "ok": true,
+          "http_status": 200,
+          "answer": null
+        },
+        {
+          "step": "mode: movie",
+          "ok": false,
+          "http_status": 401,
+          "answer": "Invalid Token"
+        }
+      ],
+      "calls": [
+        {
+          "method": "POST",
+          "path": "/login",
+          "request": {
+            "challenge": "<hidden>"
+          },
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "authentication_token": "<hidden>",
+            "authentication_token_expires_in": "<hidden>",
+            "challenge-response": "<hidden>",
+            "code": 1000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/verify",
+          "request": {
+            "challenge-response": "<hidden>"
+          },
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/gestalt",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "product_name": "Twinkly",
+            "hardware_version": "307",
+            "bytes_per_led": 3,
+            "hw_id": "<hidden>",
+            "flash_size": 64,
+            "led_type": 19,
+            "product_code": "TWS600STP",
+            "fw_family": "M",
+            "device_name": "Twinkly_dnd",
+            "uptime": "20142048653",
+            "mac": "xx:xx:xx:6f:b3:15",
+            "uuid": "<hidden>",
+            "max_supported_led": 600,
+            "number_of_led": 600,
+            "led_profile": "RGB",
+            "frame_rate": 8.75,
+            "measured_frame_rate": 10.53,
+            "movie_capacity": 2245,
+            "max_movies": 55,
+            "wire_type": 1,
+            "compatibility_mode": "enabled",
+            "copyright": "LEDWORKS 2021",
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/fw/version",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "version": "2.9.1",
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/device_name",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "name": "Twinkly_dnd",
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/led/mode",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "mode": "off",
+            "detect_mode": 0,
+            "shop_mode": 0,
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/led/out/brightness",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "value": 5,
+            "mode": "enabled",
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/led/out/saturation",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "value": 0,
+            "mode": "disabled",
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/led/color",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "hue": 0,
+            "saturation": 0,
+            "value": 255,
+            "red": 255,
+            "green": 255,
+            "blue": 255,
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/led/effects",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "code": 1000,
+            "effects_number": 5,
+            "unique_ids": [
+              "00000000-0000-0000-0000-000000000001",
+              "00000000-0000-0000-0000-000000000002",
+              "00000000-0000-0000-0000-000000000003",
+              "00000000-0000-0000-0000-000000000004",
+              "00000000-0000-0000-0000-000000000005"
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/led/effects/current",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "preset_id": 4,
+            "unique_id": "00000000-0000-0000-0000-000000000005",
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/led/movie/config",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "frame_delay": 83,
+            "leds_number": 600,
+            "loop_type": 0,
+            "frames_number": 60,
+            "sync": {
+              "mode": "none",
+              "compat_mode": 0
+            },
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/movies",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "movies": [
+              {
+                "id": 0,
+                "name": "cooldown",
+                "unique_id": "5DAD8208-2A4E-4C85-817F-35E0F0AAC892",
+                "descriptor_type": "rgb_raw",
+                "leds_per_frame": 600,
+                "frames_number": 60,
+                "fps": 12
+              },
+              {
+                "id": 1,
+                "name": "Explosion",
+                "unique_id": "8F3EDCC3-AC66-43CF-8C3D-37F4B90475D6",
+                "descriptor_type": "rgb_raw",
+                "leds_per_frame": 600,
+                "frames_number": 80,
+                "fps": 15
+              },
+              {
+                "id": 2,
+                "name": "starcalm",
+                "unique_id": "B856441C-AF5D-4A7D-8163-EB213F0C72CE",
+                "descriptor_type": "rgb_raw",
+                "leds_per_frame": 600,
+                "frames_number": 144,
+                "fps": 12
+              },
+              {
+                "id": 3,
+                "name": "Glass grove",
+                "unique_id": "DF0BC8B9-24A4-4EC5-9E59-805D6565438C",
+                "descriptor_type": "rgb_raw",
+                "leds_per_frame": 600,
+                "frames_number": 183,
+                "fps": 12
+              }
+            ],
+            "available_frames": 1764,
+            "max_capacity": 2245,
+            "max": 55,
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/movies/current",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "id": 0,
+            "unique_id": "5DAD8208-2A4E-4C85-817F-35E0F0AAC892",
+            "name": "cooldown",
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/playlist",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "unique_id": "00000000-0000-0000-0000-000000000000",
+            "name": "",
+            "entries": [],
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/playlist/current",
+          "request": null,
+          "http_status": 204,
+          "error": null,
+          "response": null
+        },
+        {
+          "method": "GET",
+          "path": "/timer",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "time_now": 70288,
+            "time_on": -1,
+            "time_off": -1,
+            "tz": "",
+            "code": 1000
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/summary",
+          "request": null,
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "led_mode": {
+              "mode": "off",
+              "detect_mode": 0,
+              "shop_mode": 0
+            },
+            "timer": {
+              "time_now": 70288,
+              "time_on": -1,
+              "time_off": -1,
+              "tz": ""
+            },
+            "music": {
+              "enabled": 1,
+              "active": 0,
+              "mode": "auto",
+              "auto_mode": "effectsets",
+              "current_driverset": 0,
+              "mood_index": 0
+            },
+            "filters": [
+              {
+                "filter": "brightness",
+                "config": {
+                  "value": 5,
+                  "mode": "enabled"
+                }
+              },
+              {
+                "filter": "hue",
+                "config": {
+                  "value": 0,
+                  "mode": "disabled"
+                }
+              },
+              {
+                "filter": "saturation",
+                "config": {
+                  "value": 0,
+                  "mode": "disabled"
+                }
+              }
+            ],
+            "group": {
+              "mode": "none",
+              "compat_mode": 0
+            },
+            "color": {
+              "hue": 0,
+              "saturation": 0,
+              "value": 255,
+              "red": 255,
+              "green": 255,
+              "blue": 255
+            },
+            "layout": {
+              "uuid": "<hidden>"
+            },
+            "code": 1000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/led/out/brightness",
+          "request": {
+            "mode": "enabled",
+            "type": "A",
+            "value": 30
+          },
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "code": 1000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/led/out/brightness",
+          "request": {
+            "mode": "enabled",
+            "type": "A",
+            "value": 100
+          },
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "code": 1000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/led/mode",
+          "request": {
+            "mode": "color"
+          },
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "mode": "color",
+            "code": 1000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/led/color",
+          "request": {
+            "red": 255,
+            "green": 0,
+            "blue": 0
+          },
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "code": 1000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/led/color",
+          "request": {
+            "hue": 240,
+            "saturation": 255,
+            "value": 255
+          },
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "code": 1000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/led/mode",
+          "request": {
+            "mode": "effect",
+            "effect_id": 0
+          },
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "mode": "effect",
+            "code": 1000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/movies/current",
+          "request": {
+            "id": 0
+          },
+          "http_status": 200,
+          "error": null,
+          "response": {
+            "code": 1000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/led/mode",
+          "request": {
+            "mode": "movie"
+          },
+          "http_status": 401,
+          "error": null,
+          "response": "Invalid Token"
+        },
+        {
+          "method": "POST",
+          "path": "/movies/current",
+          "request": {
+            "id": 0
+          },
+          "http_status": 401,
+          "error": null,
+          "response": "Invalid Token"
+        },
+        {
+          "method": "POST",
+          "path": "/led/out/brightness",
+          "request": {
+            "mode": "enabled",
+            "type": "A",
+            "value": 5
+          },
+          "http_status": 401,
+          "error": null,
+          "response": "Invalid Token"
+        },
+        {
+          "method": "POST",
+          "path": "/led/mode",
+          "request": {
+            "mode": "color"
+          },
+          "http_status": 401,
+          "error": null,
+          "response": "Invalid Token"
+        },
+        {
+          "method": "POST",
+          "path": "/led/color",
+          "request": {
+            "red": 255,
+            "green": 255,
+            "blue": 255
+          },
+          "http_status": 401,
+          "error": null,
+          "response": "Invalid Token"
+        },
+        {
+          "method": "POST",
+          "path": "/led/mode",
+          "request": {
+            "mode": "off"
+          },
+          "http_status": 401,
+          "error": null,
+          "response": "Invalid Token"
+        }
+      ]
+    }
+  ]
+}

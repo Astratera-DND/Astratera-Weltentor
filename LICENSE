@@ -28,6 +28,10 @@ Those keep their own licenses, see THIRD_PARTY_NOTICES.md. In short:
 
   - The Windows download bundles PyQt6 (GPL-3.0) and VLC / libVLC (LGPL/GPL), so the bundled
     binaries are distributed under the terms of the GPL-3.0.
+  - FFmpeg 9.0.2 (bundled through imageio-ffmpeg, a BSD-2-Clause wrapper; the binary is a GPL-3.0-or-later
+    build) and libsndfile (LGPL-2.1, bundled through soundfile).
+  - Python libraries compiled into the Windows download: numpy (BSD-3-Clause), sounddevice and PortAudio
+    (MIT), soundfile (BSD-3-Clause), windows-capture (MIT; used to show a window on the projector).
   - Transcription (downloaded by the user on first use): whisper.cpp (MIT), OpenAI Whisper models (MIT),
     Silero VAD (MIT), sherpa-onnx (Apache-2.0), NVIDIA NeMo TitaNet speaker model (CC-BY-4.0).
   - The English D&D term list in dnd_terms.py contains names from the System Reference Document 5.1

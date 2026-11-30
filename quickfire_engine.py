@@ -40,6 +40,45 @@ SPEAKER_NAMES = {
     1: ["Mono"],
 }
 
+# Speaker order presets. perm[out] = which channel of the sound is played on output slot `out`.
+# (Windows 7.1 slot order, the same as ffmpeg's: front L, front R, centre, subwoofer, back L, back R, side L, side R)
+CHANNEL_PRESETS = {
+    "standard": "Standard (as the sound file says)",
+    "swap_side_back": "Swap back and side speakers",
+    "mirror": "Swap left and right",
+}
+
+
+def preset_perm(name, channels):
+    ident = list(range(channels))
+    if name == "swap_side_back" and channels == 8:
+        return [0, 1, 2, 3, 6, 7, 4, 5]
+    if name == "mirror":
+        p = list(ident)
+        for a, b in ((0, 1), (4, 5), (6, 7)):
+            if b < channels:
+                p[a], p[b] = p[b], p[a]
+        return p
+    return ident
+
+
+def resolve_channel_map(spec, channels):
+    """spec = preset name or a list of 1-based channel numbers (one per output slot). Returns a list of 0-based
+    channel numbers, or None for 'unchanged' (also when the spec does not fit the number of channels)."""
+    try:
+        if isinstance(spec, str):
+            perm = preset_perm(spec, channels)
+        elif isinstance(spec, (list, tuple)):
+            perm = [int(v) - 1 for v in spec]
+        else:
+            return None
+        if len(perm) != channels or sorted(perm) != list(range(channels)):
+            return None
+        return None if perm == list(range(channels)) else perm
+    except Exception:
+        return None
+
+
 _LAYOUT_CHANNELS = {"mono": 1, "stereo": 2, "downmix": 2, "2.1": 3, "3.0": 3, "quad": 4, "4.0": 4,
                     "4.1": 5, "5.0": 5, "5.1": 6, "6.0": 6, "6.1": 7, "7.0": 7, "7.1": 8}
 
@@ -121,7 +160,7 @@ def decode_clip(ffmpeg, path, channels, rate, max_seconds=MAX_CLIP_SECONDS, time
 
 def make_speaker_test(channels, rate):
     """One short beep per speaker, one after the other (the subwoofer channel gets a low tone)."""
-    seg = int(rate * 0.4)
+    seg = int(rate * 0.5)
     gap = int(rate * 0.3)
     total = channels * (seg + gap)
     data = np.zeros((total, channels), dtype=np.float32)
@@ -129,19 +168,23 @@ def make_speaker_test(channels, rate):
     env = np.minimum(1.0, np.minimum(np.arange(seg), seg - np.arange(seg)) / (0.02 * rate))
     for ch in range(channels):
         freq = 70.0 if (channels in (6, 8) and ch == 3) else 440.0 + 80.0 * ch
-        tone = (0.25 * np.sin(2 * np.pi * freq * t) * env).astype(np.float32)
+        tone = (0.5 * np.sin(2 * np.pi * freq * t) * env).astype(np.float32)
         start = ch * (seg + gap)
         data[start:start + seg, ch] = tone
     return data
 
 
-class _Voice(object):
-    __slots__ = ("data", "pos", "key", "fade_pos")
+SPEAKER_TEST_STEP = 0.8             # seconds from one speaker's beep to the next (see make_speaker_test)
 
-    def __init__(self, data, key):
+
+class _Voice(object):
+    __slots__ = ("data", "pos", "key", "fade_pos", "gain")
+
+    def __init__(self, data, key, gain=None):
         self.data = data
         self.pos = 0
         self.key = key
+        self.gain = gain            # None = the Quick Fire volume; a number = fixed (the speaker test)
         self.fade_pos = -1          # -1 = not fading; otherwise samples already faded
 
 
@@ -154,6 +197,8 @@ class QuickFireEngine(object):
         self._voices = []
         self._last_voice = None
         self._gain = 0.8
+        self._map_spec = "standard"         # speaker order, see CHANNEL_PRESETS
+        self._perm = None
         self._stream = None
         self._dead = False
         self._closing = False
@@ -205,6 +250,24 @@ class QuickFireEngine(object):
             self._gain = max(0.0, min(2.0, float(gain)))
         except Exception:
             pass
+
+    def set_channel_map(self, spec):
+        """Speaker order: a preset name or a list of 1-based channel numbers (see resolve_channel_map)."""
+        try:
+            self._map_spec = spec
+            self._perm = self._make_perm()
+        except Exception:
+            self._perm = None
+
+    def _make_perm(self):
+        perm = resolve_channel_map(self._map_spec, self.channels) if self.channels else None
+        return None if perm is None else np.array(perm, dtype=np.intp)
+
+    def channel_map_fits(self):
+        """False when a custom order was given for another number of channels (then it is not used)."""
+        if self._map_spec in (None, "standard") or isinstance(self._map_spec, str):
+            return True
+        return len(self._map_spec) == self.channels
 
     def ready_count(self):
         with self._cache_lock:
@@ -319,6 +382,7 @@ class QuickFireEngine(object):
                         continue
                     self._stream = stream
                     self.channels, self.rate, self.host = ch, rate, host
+                    self._perm = self._make_perm()
                     self.device_name = str(info.get("name", ""))
                     try:
                         self.latency_ms = float(stream.latency) * 1000.0
@@ -396,11 +460,14 @@ class QuickFireEngine(object):
                 if not self._voices:
                     return
                 gain = self._gain
+                perm = self._perm
                 done = []
                 for v in self._voices:
                     n = min(frames, len(v.data) - v.pos)
                     if n > 0:
-                        seg = v.data[v.pos:v.pos + n] * gain
+                        seg = v.data[v.pos:v.pos + n] * (gain if v.gain is None else v.gain)
+                        if perm is not None and seg.shape[1] == len(perm):
+                            seg = seg[:, perm]
                         if v.fade_pos >= 0:
                             idx = v.fade_pos + np.arange(n)
                             ramp = np.clip(1.0 - idx / float(FADE_SAMPLES), 0.0, 1.0).astype(np.float32)
@@ -527,18 +594,18 @@ class QuickFireEngine(object):
             logging.warning(f"Quick Fire engine: fire failed: {e}")
             return False
 
-    def play_array(self, data, key="__test__"):
+    def play_array(self, data, key="__test__", gain=None):
         try:
             if not self.active:
                 return False
-            self._start(data, key)
+            self._start(data, key, gain)
             return True
         except Exception as e:
             logging.warning(f"Quick Fire engine: play failed: {e}")
             return False
 
-    def _start(self, data, key):
-        v = _Voice(data, key)
+    def _start(self, data, key, gain=None):
+        v = _Voice(data, key, gain)
         with self._lock:
             for old in self._voices:          # a new sound replaces the one that is still playing
                 if old.fade_pos < 0:
@@ -570,4 +637,5 @@ class QuickFireEngine(object):
     def speaker_test(self):
         if not self.active:
             return False
-        return self.play_array(make_speaker_test(self.channels, self.rate), "__speaker_test__")
+        # fixed volume: the test must be audible whatever the Quick Fire slider says
+        return self.play_array(make_speaker_test(self.channels, self.rate), "__speaker_test__", gain=1.0)

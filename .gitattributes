@@ -1,7 +1,15 @@
 * text=auto
 *.ogg binary
+*.flac binary
 *.mp3 binary
 *.wav binary
+*.m4a binary
+*.opus binary
 *.png binary
 *.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.mp4 binary
 *.bat text eol=crlf

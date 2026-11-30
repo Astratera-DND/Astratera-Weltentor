@@ -2,7 +2,14 @@
 director_config.json
 director_remote_command.json
 crash.log
+build_log.txt
 portable_backup_*/
+
+# speech engine + models downloaded by the Transcribe window (large)
+transcription/
+
+# thumbnails made by the Ctrl+Tab search (rebuilt automatically)
+thumb_cache/
 
 # python / build
 __pycache__/

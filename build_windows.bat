@@ -22,6 +22,14 @@ if errorlevel 1 (
   goto :failed
 )
 
+echo      ...and the window capture (small, no OpenCV)...
+python -m pip install windows-capture --no-deps >> build_log.txt 2>&1
+if errorlevel 1 (
+  echo.
+  echo ERROR: installing windows-capture failed. See the end of build_log.txt.
+  goto :failed
+)
+
 echo [2/3] Getting VLC...
 if not exist vlc_bundle\libvlc.dll (
   python tools/fetch_vlc.py >> build_log.txt 2>&1
@@ -35,7 +43,7 @@ if not exist vlc_bundle\libvlc.dll (
 echo [3/3] Building the exe, this takes a few minutes...
 python -m PyInstaller --noconfirm --clean --noconsole --onefile --name Astratera-Weltentor ^
   --icon assets/icon.ico --add-data "assets;assets" ^
-  --add-data "vlc_bundle;vlc" --collect-all imageio_ffmpeg --hidden-import quickfire_engine --hidden-import lights --hidden-import light_designer --hidden-import transcriber --hidden-import transcribe_dialog --hidden-import vocab --hidden-import dnd_terms --hidden-import vocab_dialog --hidden-import speakers --hidden-import speakers_dialog --collect-binaries sherpa_onnx --collect-data sherpa_onnx --hidden-import sherpa_onnx --exclude-module sentencepiece main.py >> build_log.txt 2>&1
+  --add-data "vlc_bundle;vlc" --collect-all imageio_ffmpeg --hidden-import quickfire_engine --hidden-import lights --hidden-import light_designer --hidden-import twinkly --hidden-import sequencer --hidden-import sequencer_core --hidden-import window_share --hidden-import windows_capture --exclude-module cv2 --hidden-import transcriber --hidden-import transcribe_dialog --hidden-import vocab --hidden-import dnd_terms --hidden-import vocab_dialog --hidden-import speakers --hidden-import speakers_dialog --collect-binaries sherpa_onnx --collect-data sherpa_onnx --hidden-import sherpa_onnx --exclude-module sentencepiece main.py >> build_log.txt 2>&1
 if errorlevel 1 (
   echo.
   echo ERROR: PyInstaller failed. See the end of build_log.txt.

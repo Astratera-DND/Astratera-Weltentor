@@ -1,3 +1,5 @@
+import time as _time
+_T0 = _time.perf_counter()          # for the startup timing lines in crash.log
 import sys
 import os
 import faulthandler
@@ -69,6 +71,14 @@ def handle_exception(exc_type, exc_value, exc_tb):
 
 sys.excepthook = handle_exception
 # --- END CRASH LOGGER ---
+
+
+def _startup_mark(label):
+    """One line in crash.log: how many seconds since the program started. Shows which phase makes the start slow."""
+    logging.debug(f"startup +{_time.perf_counter() - _T0:6.2f}s  {label}")
+
+
+_startup_mark("python modules loaded, crash logger on")
 import sys
 import os
 import json
@@ -109,6 +119,7 @@ def _setup_vlc():
 _setup_vlc()
 
 import vlc
+_startup_mark("vlc imported")
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QPushButton,
                              QVBoxLayout, QHBoxLayout, QListWidget, QLabel,
                              QGraphicsView, QGraphicsScene, QGraphicsPixmapItem,
@@ -116,8 +127,8 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QPushButton,
                              QCheckBox, QFileDialog, QMessageBox, QDialog, QMenu,
                              QComboBox, QGraphicsRectItem, QDoubleSpinBox, QListWidgetItem, QSplitter,
                              QTreeWidget, QTreeWidgetItem, QSizePolicy)
-from PyQt6.QtCore import Qt, QPoint, pyqtSignal, QObject, QUrl, QTimer, QRectF, QVariantAnimation, QSize
-from PyQt6.QtGui import QDesktopServices, QPixmap, QImage, QAction, QPen, QColor, QPalette, QPainter, QBrush, QShortcut, QKeySequence, QIcon
+from PyQt6.QtCore import Qt, QPoint, pyqtSignal, QObject, QUrl, QTimer, QRectF, QRect, QVariantAnimation, QSize
+from PyQt6.QtGui import QDesktopServices, QPixmap, QImage, QAction, QPen, QColor, QPalette, QPainter, QBrush, QShortcut, QKeySequence, QIcon, QImageReader, QGuiApplication
 try:
     import lights as lights_mod                        # scripts + smart lights (Hue)
 except Exception as _lights_err:
@@ -138,6 +149,12 @@ try:
 except Exception as _qf_err:                           # missing file / broken install -> plain VLC playback
     QuickFireEngine = None
     logging.warning(f"Fast Quick Fire engine not available: {_qf_err}")
+try:
+    from quickfire_engine import CHANNEL_PRESETS as QF_PRESETS, SPEAKER_TEST_STEP as QF_TEST_STEP
+except Exception:                                      # an older quickfire_engine.py: no speaker-order setting
+    QF_PRESETS, QF_TEST_STEP = {}, 0.8
+
+_startup_mark("optional modules (lights, light_designer, transcribe_dialog ...) imported")
 
 # The config lives next to the app (script or .exe), NOT in whatever folder it was started from.
 CONFIG_FILE = os.path.join(_app_dir(), "director_config.json")
@@ -206,6 +223,20 @@ def to_portable(p):
     return "{%s}" % best[1] if rel == "." else "{%s}/%s" % (best[1], rel)
 
 
+_EXISTS_MEMO = None       # a dict only while a pass over many paths runs (see _mark_layouts_with_linked_visuals)
+
+
+def _exists(p):
+    """os.path.exists, but a path asked about again during the same pass is not looked up on disk a second time."""
+    memo = _EXISTS_MEMO
+    if memo is None:
+        return os.path.exists(p)
+    r = memo.get(p)
+    if r is None:
+        r = memo[p] = os.path.exists(p)
+    return r
+
+
 def resolve_path(p):
     """Token path -> absolute path on this PC. A full path that no longer exists is
     re-anchored in the sessions folder if its last four parts (session/scene/folder/file)
@@ -219,13 +250,13 @@ def resolve_path(p):
             return p
         rel = [x for x in (m.group(2) or "").replace("\\", "/").split("/") if x]
         return os.path.normpath(os.path.join(base, *rel))
-    if os.path.exists(p):
+    if _exists(p):
         return p
     root = _anchors().get("ROOT")
     parts = [x for x in re.split(r"[\\/]+", p) if x]
     if root and len(parts) >= 4:
         cand = os.path.join(root, *parts[-4:])
-        if os.path.exists(cand):
+        if _exists(cand):
             return cand
     return p
 
@@ -257,23 +288,29 @@ def list_subfolders_recursive(root):
     depth-first order (parent directly followed by its children), A-Z per level."""
     out, seen = [], set()
 
-    def walk(abs_dir, rel):
+    def is_link(entry):
+        # symlink or Windows junction: only these can lead somewhere else, so only these need their real path looked up
         try:
-            real = os.path.realpath(abs_dir)
+            return entry.is_symlink() or bool(getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0))
+        except OSError:
+            return True
+
+    def walk(abs_dir, rel, real):
+        try:
             if real in seen:          # guards against symlink loops
                 return
             seen.add(real)
-            names = sorted((d for d in os.listdir(abs_dir)
-                            if os.path.isdir(os.path.join(abs_dir, d))), key=str.lower)
+            with os.scandir(abs_dir) as it:      # folder flags come with the listing: no extra file-system call per entry
+                subs = sorted(((e.name, e) for e in it if e.is_dir()), key=lambda t: t[0].lower())
         except Exception:
             return
-        for d in names:
+        for d, e in subs:
             r = f"{rel}/{d}" if rel else d
             out.append(r)
-            walk(os.path.join(abs_dir, d), r)
+            walk(e.path, r, os.path.realpath(e.path) if is_link(e) else os.path.join(real, d))
 
     if root and os.path.isdir(root):
-        walk(root, "")
+        walk(root, "", os.path.realpath(root))
     return out
 PLAYLIST_CATEGORY = "★ Playlist"
 
@@ -606,6 +643,33 @@ class SettingsDialog(QDialog):
         self.lbl_qf_test.setWordWrap(True)
         self.lbl_qf_test.setStyleSheet("color: #aaa; font-weight: normal; font-size: 11px;")
         lay.addWidget(self.lbl_qf_test)
+        self._qf_test_names, self._qf_test_i = [], 0
+        self._qf_test_timer = QTimer(self)
+        self._qf_test_timer.timeout.connect(self._qf_test_step)
+        if QF_PRESETS:
+            map_row = QHBoxLayout()
+            map_row.addWidget(QLabel("Speaker order:"))
+            self.cmb_qf_map = QComboBox()
+            for key, text in QF_PRESETS.items():
+                self.cmb_qf_map.addItem(text, key)
+            self.cmb_qf_map.addItem("Custom order...", "custom")
+            map_row.addWidget(self.cmb_qf_map, 1)
+            lay.addLayout(map_row)
+            self.ed_qf_map = QLineEdit()
+            self.ed_qf_map.setPlaceholderText("8 numbers, e.g. 1,2,3,4,7,8,5,6")
+            self.ed_qf_map.setToolTip("Speaker number N (in the order of the test: front left, front right, centre, "
+                                      "subwoofer, back left, back right, side left, side right) plays the channel of "
+                                      "the sound whose number you write at position N.")
+            lay.addWidget(self.ed_qf_map)
+            spec = parent_app.qf_channel_map
+            if isinstance(spec, list):
+                self.cmb_qf_map.setCurrentIndex(self.cmb_qf_map.findData("custom"))
+                self.ed_qf_map.setText(",".join(str(int(v)) for v in spec))
+            else:
+                self.cmb_qf_map.setCurrentIndex(max(0, self.cmb_qf_map.findData(spec)))
+            self.ed_qf_map.setVisible(self.cmb_qf_map.currentData() == "custom")
+            self.cmb_qf_map.currentIndexChanged.connect(self._on_qf_map_changed)
+            self.ed_qf_map.editingFinished.connect(self._on_qf_map_changed)
         self._refresh_qf()
         parent_app._qf_bridge.changed.connect(self._refresh_qf)
         self.finished.connect(self._disconnect_qf)
@@ -638,6 +702,28 @@ class SettingsDialog(QDialog):
         except Exception:
             pass
 
+    def _on_qf_map_changed(self, *args):
+        key = self.cmb_qf_map.currentData()
+        self.ed_qf_map.setVisible(key == "custom")
+        if key == "custom":
+            try:
+                spec = [int(v) for v in self.ed_qf_map.text().replace(";", ",").split(",") if v.strip()]
+            except ValueError:
+                spec = None
+            if not spec or sorted(spec) != list(range(1, len(spec) + 1)):
+                if self.ed_qf_map.text().strip():
+                    self.lbl_qf_test.setText("The custom order needs every number from 1 to the number of speakers once, "
+                                             "for example 1,2,3,4,7,8,5,6.")
+                return
+        else:
+            spec = key
+        self.main.set_qf_channel_map(spec)
+        e = self.main.qf_engine
+        if key == "custom" and e is not None and e.active and not e.channel_map_fits():
+            self.lbl_qf_test.setText(f"This output has {e.channels} channels: the custom order is not used.")
+        else:
+            self.lbl_qf_test.setText("Speaker order saved. Press the test button to check it.")
+
     def _on_qf_test(self):
         e = self.main.qf_engine
         if e is None or not e.active:
@@ -645,9 +731,24 @@ class SettingsDialog(QDialog):
         from quickfire_engine import SPEAKER_NAMES
         names = SPEAKER_NAMES.get(e.channels, [f"Channel {i + 1}" for i in range(e.channels)])
         if e.speaker_test():
-            self.lbl_qf_test.setText("Beeps in this order: " + "  →  ".join(names) +
-                                     "\nIf a speaker stays silent or the order is wrong, the Windows speaker setup "
-                                     "for this output is probably not 7.1.")
+            self._qf_test_names, self._qf_test_i = names, 0
+            self._qf_test_timer.start(int(QF_TEST_STEP * 1000))
+            self._qf_test_show()
+
+    def _qf_test_show(self):
+        n = len(self._qf_test_names)
+        if self._qf_test_i < n:
+            self.lbl_qf_test.setText(f"Now ({self._qf_test_i + 1} of {n}): {self._qf_test_names[self._qf_test_i]}  "
+                                     f"(a tone at a fixed volume, whatever the Quick Fire slider says)")
+        else:
+            self.lbl_qf_test.setText("Beeps were in this order: " + "  →  ".join(self._qf_test_names) +
+                                     "\nWrong speaker or silent? Choose another speaker order above and test again.")
+
+    def _qf_test_step(self):
+        self._qf_test_i += 1
+        self._qf_test_show()
+        if self._qf_test_i >= len(self._qf_test_names):
+            self._qf_test_timer.stop()
 
 
 class SaveLayoutDialog(QDialog):
@@ -783,6 +884,47 @@ class ApplyBlankingDialog(QDialog):
 
 
 # Audio
+class LevelMeter(QWidget):
+    """Thin level bar for a microphone: -60 dBFS .. 0 dBFS, fast attack, slow release, short peak hold."""
+    def __init__(self, parent=None, height=10):
+        super().__init__(parent)
+        self.setFixedHeight(height)
+        self.setMinimumWidth(60)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._level = 0.0
+        self._hold = 0.0
+        self._hold_at = 0.0
+
+    @staticmethod
+    def _frac(peak):
+        if peak <= 0.001:
+            return 0.0
+        return max(0.0, (20.0 * math.log10(min(1.0, peak)) + 60.0) / 60.0)
+
+    def set_peak(self, peak):
+        f = self._frac(peak)
+        self._level = f if f >= self._level else max(f, self._level - 0.05)
+        now = _time.monotonic()
+        if f >= self._hold or now - self._hold_at > 1.2:
+            self._hold, self._hold_at = f, now
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        w, h = self.width(), self.height()
+        p.fillRect(0, 0, w, h, QColor("#1e1e1e"))
+        for lo, hi, col in ((0.0, 0.75, "#43a047"), (0.75, 0.9, "#fdd835"), (0.9, 1.0, "#e53935")):
+            if self._level > lo:
+                x0, x1 = int(lo * w), int(min(self._level, hi) * w)
+                p.fillRect(x0, 1, max(1, x1 - x0), h - 2, QColor(col))
+        if self._hold > 0.02:
+            x = min(w - 2, int(self._hold * w))
+            p.fillRect(x, 0, 2, h, QColor("#ffffff" if self._hold < 0.97 else "#ff5252"))
+        p.setPen(QPen(QColor("#333333")))
+        p.drawRect(0, 0, w - 1, h - 1)
+        p.end()
+
+
 class RecordingSetupDialog(QDialog):
     def __init__(self, parent_app, suggested_name, recording_path):
         super().__init__()
@@ -807,21 +949,35 @@ class RecordingSetupDialog(QDialog):
         layout.addLayout(path_row)
 
         layout.addWidget(QLabel("Input device:"))
+        dev_row = QHBoxLayout()
         self.combo_device = QComboBox()
-        self._devices = sd.query_devices()
-        for i, d in enumerate(self._devices):
-            if d['max_input_channels'] > 0:
-                self.combo_device.addItem(f"{i}: {d['name']}", i)
-        # pre-select default input
-        try:
-            default = sd.default.device[0]
-            for j in range(self.combo_device.count()):
-                if self.combo_device.itemData(j) == default:
-                    self.combo_device.setCurrentIndex(j)
-                    break
-        except:
-            pass
-        layout.addWidget(self.combo_device)
+        dev_row.addWidget(self.combo_device, 1)
+        self.btn_refresh_dev = QPushButton("↻ Refresh")
+        self.btn_refresh_dev.setToolTip("Look for sound devices again. Use it after plugging in a USB microphone "
+                                        "while the program is already running: no restart needed.")
+        self.btn_refresh_dev.clicked.connect(self.refresh_devices)
+        dev_row.addWidget(self.btn_refresh_dev)
+        layout.addLayout(dev_row)
+        self.lbl_dev = QLabel("")
+        self.lbl_dev.setWordWrap(True)
+        self.lbl_dev.setStyleSheet("color: #9e9e9e; font-weight: normal; font-size: 11px;")
+        self.lbl_dev.setVisible(False)
+        layout.addWidget(self.lbl_dev)
+        meter_row = QHBoxLayout()
+        lbl_level = QLabel("Level:")
+        lbl_level.setStyleSheet("font-weight: normal; color: #9e9e9e;")
+        meter_row.addWidget(lbl_level)
+        self.meter = LevelMeter(height=12)
+        meter_row.addWidget(self.meter, 1)
+        layout.addLayout(meter_row)
+
+        self._fill_devices()
+        self._meter_stream = None
+        self._meter_peak = 0.0
+        self._meter_timer = QTimer(self)
+        self._meter_timer.setInterval(50)
+        self._meter_timer.timeout.connect(self._meter_tick)
+        self.combo_device.currentIndexChanged.connect(lambda _i: self._start_meter())
 
         btns = QHBoxLayout()
         ok_btn = QPushButton("⏺ Start Recording")
@@ -832,6 +988,116 @@ class RecordingSetupDialog(QDialog):
         btns.addWidget(ok_btn)
         btns.addWidget(cancel_btn)
         layout.addLayout(btns)
+        QTimer.singleShot(0, self._start_meter)         # listen as soon as the window is up
+
+    # ---- devices
+    def _input_devices(self):
+        out = []
+        try:
+            for i, d in enumerate(sd.query_devices()):
+                if d['max_input_channels'] > 0:
+                    out.append((i, d['name']))
+        except Exception as e:
+            logging.warning(f"Listing sound devices failed: {e}")
+        return out
+
+    def _fill_devices(self, keep_name=None, prefer_names=()):
+        """(Re)fills the list. Keeps the selected device (by name: the numbers change when devices come and go);
+        prefer_names (new devices) win over that."""
+        devs = self._input_devices()
+        self.combo_device.blockSignals(True)
+        self.combo_device.clear()
+        for i, name in devs:
+            self.combo_device.addItem(f"{i}: {name}", i)
+        pick = -1
+        for wanted in ([n for n in prefer_names] + ([keep_name] if keep_name else [])):
+            for j, (i, name) in enumerate(devs):
+                if name == wanted:
+                    pick = j
+                    break
+            if pick >= 0:
+                break
+        if pick < 0:                                  # nothing to keep: the system's default input
+            try:
+                default = sd.default.device[0]
+                for j in range(self.combo_device.count()):
+                    if self.combo_device.itemData(j) == default:
+                        pick = j
+                        break
+            except Exception:
+                pass
+        if pick >= 0:
+            self.combo_device.setCurrentIndex(pick)
+        self.combo_device.blockSignals(False)
+        return [name for _i, name in devs]
+
+    def refresh_devices(self):
+        if self.main.recorder.is_recording:
+            return
+        self._stop_meter()
+        before = [self.combo_device.itemText(j).split(": ", 1)[-1] for j in range(self.combo_device.count())]
+        keep = self.combo_device.currentText().split(": ", 1)[-1] if self.combo_device.count() else None
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ok = self.main.reinit_audio_devices()
+            names = self._fill_devices(keep)
+            new = [n for n in names if n not in before]
+            if new:                                    # a device that was not there before: that is what you plugged in
+                names = self._fill_devices(keep, prefer_names=new)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not ok:
+            msg = "Could not re-read the sound devices. Restarting the program will."
+        elif new:
+            msg = "New: " + ", ".join(dict.fromkeys(new)) + " (selected)"
+        else:
+            msg = "No new sound device found. Is it plugged in and visible in the Windows sound settings?"
+        self.lbl_dev.setText(msg)
+        self.lbl_dev.setVisible(True)
+        self._start_meter()
+
+    # ---- level meter (listens to the selected device while this window is open)
+    def _start_meter(self):
+        self._stop_meter()
+        idx = self.combo_device.currentData()
+        if idx is None:
+            return
+        try:
+            def cb(indata, frames, time_info, status):
+                try:
+                    pk = float(np.abs(indata).max())
+                    if pk > self._meter_peak:
+                        self._meter_peak = pk
+                except Exception:
+                    pass
+            self._meter_stream = sd.InputStream(device=idx, channels=SessionRecorder.CHANNELS,
+                                                samplerate=SessionRecorder.SAMPLERATE, dtype='float32',
+                                                callback=cb)
+            self._meter_stream.start()
+            self._meter_timer.start()
+        except Exception as e:
+            self._meter_stream = None
+            self.lbl_dev.setText(f"Cannot listen to this device: {e}")
+            self.lbl_dev.setVisible(True)
+
+    def _stop_meter(self):
+        self._meter_timer.stop()
+        s, self._meter_stream = self._meter_stream, None
+        if s is not None:
+            try:
+                s.stop()
+                s.close()
+            except Exception:
+                pass
+        self.meter.set_peak(0.0)
+
+    def _meter_tick(self):
+        pk, self._meter_peak = self._meter_peak, 0.0
+        self.meter.set_peak(pk)
+
+    def done(self, r):
+        self._stop_meter()                            # the device must be free when the recording starts
+        super().done(r)
 
     def browse(self):
         p = QFileDialog.getExistingDirectory(self, "Select Recording Folder", self.txt_path.text())
@@ -1076,6 +1342,7 @@ class SessionRecorder:
         self._current_writer = None
         self.chunk_files = []  # list of written chunk paths
         self.on_chunk_rotated = None  # callback(new_path)
+        self.level = 0.0  # loudest sample since the display last looked (0..1), for the level meter
 
     def start(self, device_index, output_folder, base_name):
         self.device_index = device_index
@@ -1133,6 +1400,12 @@ class SessionRecorder:
                 if self.is_paused:
                     continue
                 self._current_writer.write(data)
+                try:
+                    pk = max(abs(int(data.max())), abs(int(data.min()))) / 32768.0
+                    if pk > self.level:
+                        self.level = pk
+                except Exception:
+                    pass
                 seconds = blocksize / self.SAMPLERATE
                 self._elapsed_seconds += seconds
                 self._chunk_elapsed += seconds
@@ -1260,6 +1533,8 @@ class WaveformWidget(QWidget):
         self.update()
 
     def set_playhead(self, frac):
+        if frac == self.playhead:          # the timers call this 25-50 times a second, also while nothing plays
+            return
         self.playhead = frac
         self.update()
 
@@ -1290,6 +1565,60 @@ class WaveformWidget(QWidget):
             painter.drawLine(QPointF(x, 0), QPointF(x, h))
 class QuickAddIndexBridge(QObject):
     index_ready = pyqtSignal(list)
+    thumb_ready = pyqtSignal(str, QImage)       # path, small picture (made in a worker thread)
+
+
+_QA_THUMB = QSize(96, 54)
+_QA_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp'}
+_QA_THUMB_FORMAT = "v1-96x54"                   # part of the cache key: change it and every thumbnail is made again
+
+
+def _qa_thumb_cache_dir():
+    return os.path.join(_app_dir(), "thumb_cache")
+
+
+def _qa_cache_file(path):
+    import hashlib
+    try:
+        st = os.stat(path)
+        key = f"{_QA_THUMB_FORMAT}|{os.path.normcase(os.path.abspath(path))}|{st.st_mtime_ns}|{st.st_size}"
+    except OSError:
+        return None
+    return os.path.join(_qa_thumb_cache_dir(), hashlib.sha1(key.encode("utf-8", "replace")).hexdigest() + ".jpg")
+
+
+def _qa_make_thumb(path):
+    """Small picture for one file; safe to call from a worker thread (QImage only, no widgets).
+    Comes from the thumbnail cache on disk when it is there, otherwise the image is decoded at reduced size
+    (JPEGs are decoded directly at 1/2, 1/4, 1/8 size, which is much faster than a full decode) and stored."""
+    cache = _qa_cache_file(path)
+    if cache and os.path.exists(cache):
+        img = QImage(cache)
+        if not img.isNull():
+            return img
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    try:
+        reader.setAllocationLimit(0)            # very large maps / battle posters must not be refused
+    except Exception:
+        pass
+    size = reader.size()
+    if size.isValid() and size.width() > 0 and size.height() > 0:
+        reader.setScaledSize(size.scaled(_QA_THUMB, Qt.AspectRatioMode.KeepAspectRatio))
+    img = reader.read()
+    if img.isNull():
+        return None
+    if img.width() > _QA_THUMB.width() or img.height() > _QA_THUMB.height():
+        img = img.scaled(_QA_THUMB, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    if cache:
+        try:
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            tmp = f"{cache}.{threading.get_ident()}.tmp.jpg"
+            if img.convertToFormat(QImage.Format.Format_RGB32).save(tmp, "JPG", 85):
+                os.replace(tmp, cache)
+        except Exception:
+            pass                                   # read-only folder: just no cache
+    return img
 
 
 class QuickAddDialog(QDialog):
@@ -1307,12 +1636,22 @@ class QuickAddDialog(QDialog):
         self.setWindowTitle("Quick Add Visual")
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
         self.setStyleSheet(DARK_STYLE)
-        self.setFixedWidth(520)
-        self.setFixedHeight(420)
+        self.setFixedWidth(560)
+        self.setFixedHeight(480)
 
         self._full_index = []
         self._bridge = QuickAddIndexBridge()
         self._bridge.index_ready.connect(self._on_index_ready)
+        self._bridge.thumb_ready.connect(self._on_thumb_ready)
+        self._thumbs = {}                 # path -> QPixmap, kept while the program runs (small: 96x54)
+        self._thumb_pending = set()
+        self._thumb_gen = 0               # bumps whenever the results change: older, not yet started jobs are skipped
+        self._thumb_pool = None
+        self._ph_image = self._ph_video = None
+        self._thumb_timer = QTimer(self)
+        self._thumb_timer.setSingleShot(True)
+        self._thumb_timer.setInterval(70)  # while typing quickly nothing is decoded; only the last result list is
+        self._thumb_timer.timeout.connect(self._request_visible_thumbs)
 
         layout = QVBoxLayout(self)
         self.txt_search = QLineEdit()
@@ -1326,8 +1665,11 @@ class QuickAddDialog(QDialog):
         layout.addWidget(self.lbl_status)
 
         self.list_results = QListWidget()
+        self.list_results.setIconSize(_QA_THUMB)
+        self.list_results.setUniformItemSizes(True)
         self.list_results.installEventFilter(self)
         self.list_results.itemActivated.connect(lambda it: self._add_and_close(it))
+        self.list_results.verticalScrollBar().valueChanged.connect(lambda _v: self._thumb_timer.start())
         layout.addWidget(self.list_results, 1)
 
         hint = QLabel("↑↓ navigate · Enter add · Esc cancel")
@@ -1387,8 +1729,102 @@ class QuickAddDialog(QDialog):
         self.lbl_status.setText(f"{len(results)} visual(s) indexed")
         self._refilter()
 
+    def _placeholder(self, video):
+        if self._ph_image is None:
+            from PyQt6.QtGui import QPolygon
+            for is_video in (False, True):
+                pm = QPixmap(_QA_THUMB)
+                pm.fill(QColor("#2b2b2b"))
+                if is_video:                          # no preview for videos (too slow to decode): a play sign
+                    p = QPainter(pm)
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    p.setBrush(QColor("#777"))
+                    p.setPen(Qt.PenStyle.NoPen)
+                    cx, cy = _QA_THUMB.width() // 2, _QA_THUMB.height() // 2
+                    p.drawPolygon(QPolygon([QPoint(cx - 8, cy - 11), QPoint(cx - 8, cy + 11), QPoint(cx + 12, cy)]))
+                    p.end()
+                if is_video:
+                    self._ph_video = QIcon(pm)
+                else:
+                    self._ph_image = QIcon(pm)
+        return self._ph_video if video else self._ph_image
+
+    def _icon_for(self, r):
+        ext = os.path.splitext(r["name"])[1].lower()
+        if ext not in _QA_IMAGE_EXTS:
+            return self._placeholder(True), False
+        pm = self._thumbs.get(r["path"])
+        if pm is not None:
+            return QIcon(pm), False
+        return self._placeholder(False), True        # True = still to be made
+
+    def _request_visible_thumbs(self):
+        """Makes the pictures of the rows that can be seen (and a few below). Everything else waits until it is scrolled to."""
+        lw = self.list_results
+        if lw.count() == 0:
+            return
+        view = lw.viewport().rect().adjusted(0, 0, 0, _QA_THUMB.height() * 4)
+        todo = []
+        for i in range(lw.count()):
+            it = lw.item(i)
+            if not view.intersects(lw.visualItemRect(it)):
+                continue
+            r = it.data(Qt.ItemDataRole.UserRole)
+            if os.path.splitext(r["name"])[1].lower() in _QA_IMAGE_EXTS and r["path"] not in self._thumbs \
+                    and r["path"] not in self._thumb_pending:
+                todo.append(r["path"])
+        if not todo:
+            return
+        if self._thumb_pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._thumb_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="quickadd-thumb")
+        gen = self._thumb_gen
+        for path in todo:
+            self._thumb_pending.add(path)
+            self._thumb_pool.submit(self._thumb_job, path, gen)
+
+    def _thumb_job(self, path, gen):                  # worker thread
+        try:
+            if gen != self._thumb_gen:
+                return                                # the list changed meanwhile: not needed any more
+            img = _qa_make_thumb(path)
+        except Exception as e:
+            logging.debug(f"Quick Add thumbnail failed for {path}: {e}")
+            img = None
+        self._bridge.thumb_ready.emit(path, img if img is not None else QImage())
+
+    def _on_thumb_ready(self, path, img):
+        self._thumb_pending.discard(path)
+        if img.isNull():
+            self._thumbs[path] = self._placeholder_pixmap_for_broken()
+        else:
+            canvas = QPixmap(_QA_THUMB)                  # always the same size, so the file names line up
+            canvas.fill(QColor("#2b2b2b"))
+            pt = QPainter(canvas)
+            pt.drawImage((_QA_THUMB.width() - img.width()) // 2, (_QA_THUMB.height() - img.height()) // 2, img)
+            pt.end()
+            self._thumbs[path] = canvas
+        if len(self._thumbs) > 1500:                   # ~15 KB each: keep memory small on huge libraries
+            for k in list(self._thumbs)[:500]:
+                del self._thumbs[k]
+        pm = self._thumbs.get(path)
+        for i in range(self.list_results.count()):
+            it = self.list_results.item(i)
+            if it.data(Qt.ItemDataRole.UserRole)["path"] == path:
+                it.setIcon(QIcon(pm))
+
+    def _placeholder_pixmap_for_broken(self):
+        return self._placeholder(False).pixmap(_QA_THUMB)
+
+    def closeEvent(self, e):
+        self._thumb_gen += 1
+        self._thumb_pending.clear()
+        super().closeEvent(e)
+
     def _refilter(self):
         query = self.txt_search.text().strip().lower()
+        self._thumb_gen += 1
+        self._thumb_pending.clear()
         self.list_results.clear()
         if not query:
             return
@@ -1401,11 +1837,14 @@ class QuickAddDialog(QDialog):
                 contains.append(r)
         matches = (starts + contains)[:80]
         for r in matches:
-            it = QListWidgetItem(f"{r['name']}   —   {r['context']}")
+            it = QListWidgetItem(f"{r['name']}\n{r['context']}")
             it.setData(Qt.ItemDataRole.UserRole, r)
+            it.setIcon(self._icon_for(r)[0])
+            it.setSizeHint(QSize(0, _QA_THUMB.height() + 8))
             self.list_results.addItem(it)
         if matches:
             self.list_results.setCurrentRow(0)
+            self._thumb_timer.start()
 
     def eventFilter(self, obj, event):
         if event.type() == event.Type.KeyPress:
@@ -2285,6 +2724,33 @@ class LinkToScenesDialog(QDialog):
         self.btn_ok.setEnabled(n > 0)
 
 
+class ShareItem(QGraphicsPixmapItem):
+    """The picture of a shared window on the stage. Not a layout item: it is never saved, never selected or moved."""
+    def __init__(self):
+        super().__init__()
+        self.setZValue(50000)                       # above every layout item, below blanking and drawings
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self.setTransformOriginPoint(0, 0)
+        self.fill = False                            # False = whole window visible (black bars); True = crops to fill the stage
+
+    def set_image(self, img):
+        w, h = img.width(), img.height()
+        if w <= 0 or h <= 0:
+            return
+        if self.fill:                                # crop the window picture to the stage's shape
+            tw, th = (h * STAGE_W) // STAGE_H, (w * STAGE_H) // STAGE_W
+            if tw < w:
+                img = img.copy((w - tw) // 2, 0, tw, h)
+            elif th < h:
+                img = img.copy(0, (h - th) // 2, w, th)
+            w, h = img.width(), img.height()
+        self.setPixmap(QPixmap.fromImage(img))
+        k = (max if self.fill else min)(STAGE_W / w, STAGE_H / h)
+        self.setScale(k)
+        self.setPos(STAGE_X + (STAGE_W - w * k) / 2, STAGE_Y + (STAGE_H - h * k) / 2)
+
+
 class DirectorApp(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -2294,6 +2760,13 @@ class DirectorApp(QMainWindow):
         self.setStyleSheet(DARK_STYLE)
         self.config = self.load_config()
         config = self.config
+        # window size / position: remembered between runs (restored here, before the window is shown)
+        self._win_normal = None                   # (x, y, w, h) of the window while it is neither maximized nor minimized
+        self._win_timer = QTimer(self)
+        self._win_timer.setSingleShot(True)
+        self._win_timer.setInterval(1500)
+        self._win_timer.timeout.connect(self._save_window_state)
+        self._restore_window_state(config.get("window"))
         self.default_blanking_data = config.get("default_blanking", None)
         # Blanking is OFF unless switched on: for every scene ("all scenes", remembered here in the
         # config = machine setting) or for single scenes (scene_settings.json: "blanking_enabled").
@@ -2302,7 +2775,7 @@ class DirectorApp(QMainWindow):
         self.fit_projector = bool(config.get("fit_projector", True))    # on = stage scaled to the projector screen; off = pixel for pixel
         self._loaded_layout = None            # (scene_path, layout file name) last loaded onto the stage
         # open/closed state of the foldable toolbar menus (remembered between runs)
-        self.ui_folds = {"annotate": False, "blanking": False}
+        self.ui_folds = {"annotate": False, "blanking": False, "share": False}
         _uf = config.get("ui_folds")
         if isinstance(_uf, dict):
             for _k in self.ui_folds:
@@ -2319,6 +2792,7 @@ class DirectorApp(QMainWindow):
                                               "")
         self.improv_sfx_path = config.get("improv_sfx_path", "")
         self.scene_path = "";
+        _startup_mark("window object created, config read")
         # Change back if Audio weird
         self.vlc_music = vlc.Instance("--aout=directsound", "--quiet")
         self.vlc_sfx = vlc.Instance("--aout=directsound", "--quiet")
@@ -2352,6 +2826,13 @@ class DirectorApp(QMainWindow):
         self._active_video_item = None   # read by the waveform playhead timer before any video is selected
         # optional fast Quick Fire engine (preloaded sounds + always-open output). Off unless switched on in Settings.
         self.fast_quickfire = bool(config.get("fast_quickfire", False))
+        self.share_fill = bool(config.get("share_fill", False))          # window sharing: crop to fill instead of black bars
+        self.share_cursor = bool(config.get("share_cursor", False))      # window sharing: show the mouse pointer
+        self.share_session = None
+        self.share_item = self.share_backdrop = None
+        self.share_title = ""
+        _qm = config.get("qf_channel_map", "standard")      # speaker order of the fast engine: preset name or list of 8 numbers
+        self.qf_channel_map = _qm if (isinstance(_qm, str) or isinstance(_qm, list)) else "standard"
         # smart lights of THIS computer (bridge address + key live here, never inside scripts)
         _lc = config.get("lights")
         self.lights_config = _lc if isinstance(_lc, dict) else {}
@@ -2449,10 +2930,14 @@ class DirectorApp(QMainWindow):
         self.section_collapse_buttons = {}
         self._section_gates = {}
         self._section_lists = {}
+        _startup_mark("audio players created (3 x VLC)")
         self.init_ui();
+        _startup_mark("window built (init_ui)")
 
         self.update_root();
+        _startup_mark("session list loaded")
         self.restore_selection()
+        _startup_mark("last scene loaded")
         self.shared_scene.selectionChanged.connect(self.sync_opacity_slider)
         self.shared_scene.selectionChanged.connect(self._on_canvas_selection_for_video_waveform)
         QTimer.singleShot(100, self.reset_preview_view)
@@ -2985,6 +3470,13 @@ class DirectorApp(QMainWindow):
         live_l.setContentsMargins(0, 0, 0, 0)
         for w in (self.btn_rec_pause, self.btn_rec_stop, self.btn_rec_mark, self.lbl_rec_time):
             live_l.addWidget(w)
+        self.rec_meter = LevelMeter(height=12)
+        self.rec_meter.setFixedWidth(90)
+        self.rec_meter.setToolTip("Microphone level. It stays empty while the recording is paused.")
+        live_l.addWidget(self.rec_meter)
+        self._rec_meter_timer = QTimer()
+        self._rec_meter_timer.setInterval(60)
+        self._rec_meter_timer.timeout.connect(self._update_rec_meter)
         self.rec_live.setVisible(False)
         self.btn_break = QPushButton("☕ BREAK")
         self.btn_break.setStyleSheet("background-color: #4a148c; color: white; font-weight: bold;")
@@ -3296,8 +3788,12 @@ class DirectorApp(QMainWindow):
         self.btn_fold_blanking = QPushButton()
         self.btn_fold_blanking.setToolTip("Blanking: black boxes that hide parts of the stage")
         self.btn_fold_blanking.clicked.connect(lambda: self.toggle_fold("blanking"))
+        self.btn_fold_share = QPushButton()
+        self.btn_fold_share.setToolTip("Show another window of this PC (a web page, a PDF...) on the projector. Picture only, no sound.")
+        self.btn_fold_share.clicked.connect(lambda: self.toggle_fold("share"))
         header_row.addWidget(self.btn_fold_annotate)
         header_row.addWidget(self.btn_fold_blanking)
+        header_row.addWidget(self.btn_fold_share)
         header_row.addStretch()
 
         # Annotation tools (shown in the Annotate menu)
@@ -3366,6 +3862,49 @@ class DirectorApp(QMainWindow):
         b_lay.addWidget(self.btn_add_blanking)
         b_lay.addStretch()
         canvas_area.addWidget(self.blanking_strip)
+        self.share_strip = QWidget()
+        sh_lay = QVBoxLayout(self.share_strip)
+        sh_lay.setContentsMargins(0, 0, 0, 0)
+        sh_lay.setSpacing(2)
+        sh_row = QHBoxLayout()
+        sh_row.addWidget(QLabel("Window:"))
+        self.cmb_share_win = QComboBox()
+        self.cmb_share_win.setMinimumWidth(220)
+        self.cmb_share_win.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        sh_row.addWidget(self.cmb_share_win, 1)
+        btn_share_refresh = QPushButton("↻")
+        btn_share_refresh.setFixedWidth(30)
+        btn_share_refresh.setToolTip("Look for open windows again")
+        btn_share_refresh.clicked.connect(self._share_refresh_list)
+        sh_row.addWidget(btn_share_refresh)
+        self.cmb_share_mode = QComboBox()
+        self.cmb_share_mode.addItem("Whole window", False)
+        self.cmb_share_mode.addItem("Fill (crop edges)", True)
+        self.cmb_share_mode.setCurrentIndex(1 if self.share_fill else 0)
+        self.cmb_share_mode.setToolTip("Whole window: black bars if the shape differs. Fill: fills the projector, crops the edges.")
+        self.cmb_share_mode.currentIndexChanged.connect(self._share_mode_changed)
+        sh_row.addWidget(self.cmb_share_mode)
+        self.chk_share_cursor = QCheckBox("Pointer")
+        self.chk_share_cursor.setChecked(self.share_cursor)
+        self.chk_share_cursor.setToolTip("Show your mouse pointer on the projector (applies the next time you start)")
+        self.chk_share_cursor.toggled.connect(self._share_cursor_changed)
+        sh_row.addWidget(self.chk_share_cursor)
+        self.btn_share_go = QPushButton("▶ Show on projector")
+        self.btn_share_go.setToolTip("Show the chosen window on the projector (Ctrl+Shift+W). Your layout stays as it is and comes back when you stop.")
+        self.btn_share_go.clicked.connect(self.share_toggle)
+        sh_row.addWidget(self.btn_share_go)
+        sh_lay.addLayout(sh_row)
+        self.lbl_share = QLabel("")
+        self.lbl_share.setStyleSheet("color: #9e9e9e; font-weight: normal; font-size: 11px;")
+        self.lbl_share.setVisible(False)
+        sh_lay.addWidget(self.lbl_share)
+        canvas_area.addWidget(self.share_strip)
+        self._share_timer = QTimer(self)
+        self._share_timer.setInterval(1000)
+        self._share_timer.timeout.connect(self._share_tick)
+        self.share_shortcut = QShortcut(QKeySequence("Ctrl+Shift+W"), self)
+        self.share_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        self.share_shortcut.activated.connect(self.share_toggle)
         self.preview_view = PreviewView(self.shared_scene);
         self.preview_view.setStyleSheet("background-color: #080808; border: 1px solid #333;");
         # keeps the column proportions exactly as in earlier versions (the old, wider toolbar used to force this width)
@@ -3541,6 +4080,117 @@ class DirectorApp(QMainWindow):
         self._fit_timer.timeout.connect(self._check_fits_screen)
         self._fit_timer.start(700)
 
+    # ===== remembered window size / position =====
+    def _restore_window_state(self, w):
+        try:
+            if not isinstance(w, dict):
+                return
+            x, y, ww, hh = (int(w[k]) for k in ("x", "y", "w", "h"))
+            if ww < 640 or hh < 480:
+                return
+            rect = QRect(x, y, ww, hh)
+            best, area = None, 0
+            for sc in QGuiApplication.screens():
+                r = rect.intersected(sc.availableGeometry())
+                if r.width() * r.height() > area:
+                    best, area = sc, r.width() * r.height()
+            if best is None or area < 200 * 100:
+                # the monitor it was on is not there any more: same size, centred on the main screen
+                av = QGuiApplication.primaryScreen().availableGeometry()
+                ww, hh = min(ww, av.width() - 16), min(hh, av.height() - 40)
+                x, y = av.left() + (av.width() - ww) // 2, av.top() + (av.height() - hh) // 2
+            else:
+                av = best.availableGeometry()
+                ww, hh = min(ww, av.width() - 16), min(hh, av.height() - 40)     # room for the title bar
+                x = min(max(x, av.left()), av.right() - ww + 1)
+                y = min(max(y, av.top()), av.bottom() - hh - 30)
+            self.resize(ww, hh)
+            self.move(x, y)
+            self._win_normal = (x, y, ww, hh)
+            if w.get("maximized"):
+                self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+        except Exception as e:
+            logging.debug(f"Restoring the window position failed: {e}")
+
+    def _track_window(self):
+        try:
+            if getattr(self, "_win_timer", None) is None or not self.isVisible() or self.isMaximized() or self.isFullScreen() \
+                    or self.isMinimized():
+                return
+            g = self.frameGeometry()
+            self._win_normal = (g.x(), g.y(), self.width(), self.height())
+            self._win_timer.start()                   # saved a moment after the last move / resize
+        except Exception:
+            pass
+
+    def moveEvent(self, e):
+        super().moveEvent(e)
+        self._track_window()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._track_window()
+
+    def _window_state_dict(self):
+        n = self._win_normal
+        if not n:
+            return None
+        return {"x": n[0], "y": n[1], "w": n[2], "h": n[3], "maximized": bool(self.isMaximized())}
+
+    def _save_window_state(self):
+        """Writes only the window entry into the config file (the rest of the config is left exactly as it is)."""
+        st = self._window_state_dict()
+        if not st or not os.path.exists(CONFIG_FILE):
+            return
+        try:
+            with open(CONFIG_FILE, 'r') as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return
+            data["window"] = st
+            tmp = CONFIG_FILE + ".tmp"
+            with open(tmp, 'w') as f:
+                json.dump(data, f)
+            os.replace(tmp, CONFIG_FILE)
+        except Exception as e:
+            logging.debug(f"Saving the window position failed: {e}")
+
+    def closeEvent(self, e):
+        self._save_window_state()
+        try:
+            self.share_stop()
+        except Exception:
+            pass
+        super().closeEvent(e)
+
+    # ===== sound devices (USB microphone plugged in while the program runs) =====
+    def reinit_audio_devices(self):
+        """Makes the sound library look at the devices again. That closes every open sound stream, so the fast
+        Quick Fire output is closed first and opened again afterwards. Returns True when it worked."""
+        if self.recorder.is_recording:
+            return False
+        ok = False
+        had_engine = self.qf_engine is not None
+        if had_engine:
+            try:
+                self.qf_engine.close()
+            except Exception as e:
+                logging.warning(f"Closing the Quick Fire engine failed: {e}")
+            self.qf_engine = None
+        try:
+            sd._terminate()
+            sd._initialize()
+            ok = True
+        except Exception as e:
+            logging.warning(f"Re-reading the sound devices failed: {e}")
+            try:
+                sd._initialize()
+            except Exception:
+                pass
+        if had_engine:
+            self._qf_engine_sync(explicit=True)
+        return ok
+
     def _check_fits_screen(self):
         try:
             if not self.isMaximized() or self.isFullScreen():
@@ -3570,12 +4220,17 @@ class DirectorApp(QMainWindow):
         # Set minimum size to current size to prevent content-driven shrinking
         # but don't set maximum so user can still resize manually.
         # Never larger than the screen, otherwise a maximize could not fit.
+        # (never above the default size, so a remembered bigger window can still be made smaller later)
+        sz = self.normalGeometry().size() if (self.isMaximized() or self.isFullScreen()) else self.size()
+        if sz.width() < 200 or sz.height() < 200:
+            sz = self.size()
+        w, h = min(sz.width(), 1600), min(sz.height(), 950)
         scr = self.screen()
         if scr is not None:
             av = scr.availableGeometry()
-            self.setMinimumSize(min(self.width(), av.width()), min(self.height(), av.height()))
+            self.setMinimumSize(min(w, av.width()), min(h, av.height()))
             return
-        self.setMinimumSize(self.size())
+        self.setMinimumSize(w, h)
         # Fix label widths to prevent horizontal shifts from long track names
         #self.lbl_now_playing.setFixedWidth(self.lbl_now_playing.width())
         #self.lbl_next_playing.setFixedWidth(self.lbl_next_playing.width())
@@ -3659,13 +4314,17 @@ class DirectorApp(QMainWindow):
                 frac = (t / length) if length and length > 0 else 0
                 frac = min(1.0, frac)
             self.quickfire_waveform.set_playhead(frac)
-            self.btn_quickfire_fire.setStyleSheet(
-                "background-color: #b71c1c; color: white; font-weight: bold;")
+            if getattr(self, "_qf_btn_state", None) is not True:         # a style sheet change is costly: only when it changes
+                self._qf_btn_state = True
+                self.btn_quickfire_fire.setStyleSheet(
+                    "background-color: #b71c1c; color: white; font-weight: bold;")
             self._quickfire_was_playing = True
         else:
             self.quickfire_waveform.set_playhead(-1)
-            self.btn_quickfire_fire.setStyleSheet(
-                "background-color: #555; color: #ccc; font-weight: bold;")
+            if getattr(self, "_qf_btn_state", None) is not False:
+                self._qf_btn_state = False
+                self.btn_quickfire_fire.setStyleSheet(
+                    "background-color: #555; color: #ccc; font-weight: bold;")
             # Only unlock on a real playing->stopped transition — not during
             # the brief window between firing and play() actually starting.
             if self._quickfire_was_playing and self._quickfire_playing_path is not None:
@@ -3900,6 +4559,7 @@ class DirectorApp(QMainWindow):
                 if e is None:
                     e = self.qf_engine = QuickFireEngine(sd, _find_ffmpeg(), notify=self._qf_bridge.changed.emit)
                     e.set_gain(self.quickfire_vol_slider.value() / 100.0)
+                    e.set_channel_map(self.qf_channel_map)
                 if e.active:
                     self._qf_preload_folder()
                 elif not e.opening and (explicit or e.can_retry_open()):
@@ -3978,7 +4638,21 @@ class DirectorApp(QMainWindow):
                 txt += f", loading: {e.pending_count()}"
             if e.failed_count():
                 txt += f", will use VLC: {e.failed_count()}"
+            try:
+                cur = self._qf_current_path()
+                ci = e.clip_info(cur) if cur else None
+                if ci:
+                    txt += (f"\nSelected sound: {ci.get('layout') or 'unknown layout'} "
+                            f"({ci.get('channels') or '?'} channels in the file, {ci.get('seconds', 0):.1f} s)")
+            except Exception:
+                pass
         return txt
+
+    def set_qf_channel_map(self, spec):
+        self.qf_channel_map = spec
+        self.save_config()
+        if self.qf_engine is not None:
+            self.qf_engine.set_channel_map(spec)
 
     def set_fast_quickfire(self, on):
         self.fast_quickfire = bool(on)
@@ -5433,6 +6107,170 @@ class DirectorApp(QMainWindow):
     def open_settings(self):
         SettingsDialog(self).exec()
 
+    # ===== show another window on the projector =====
+    def _share_refresh_list(self):
+        try:
+            import window_share as ws
+        except Exception as e:
+            self._share_note(f"window_share.py was not found next to the program ({e})", bad=True)
+            return
+        ok, why = ws.availability()
+        keep = self.cmb_share_win.currentData()
+        self.cmb_share_win.blockSignals(True)
+        self.cmb_share_win.clear()
+        for win in ws.list_windows():
+            self.cmb_share_win.addItem(ws.label_for(win) + ("  (minimized)" if win["minimized"] else ""), win["hwnd"])
+        j = self.cmb_share_win.findData(keep) if keep is not None else -1
+        if j >= 0:
+            self.cmb_share_win.setCurrentIndex(j)
+        self.cmb_share_win.blockSignals(False)
+        if not ok:
+            self._share_note(why, bad=True)
+        elif self.cmb_share_win.count() == 0:
+            self._share_note("No window found to show.")
+        elif self.share_session is None:
+            self._share_note("")
+        self._share_update_ui()
+
+    def _share_note(self, text, bad=False):
+        self.lbl_share.setText(text)
+        self.lbl_share.setStyleSheet(("color: #ef9a9a;" if bad else "color: #9e9e9e;") + " font-weight: normal; font-size: 11px;")
+        self.lbl_share.setVisible(bool(text))
+
+    def _share_update_ui(self):
+        sharing = self.share_session is not None
+        self.btn_share_go.setText("⏹ Stop showing" if sharing else "▶ Show on projector")
+        self.btn_share_go.setStyleSheet("background-color: #c62828; color: white; font-weight: bold;" if sharing else "")
+        self.btn_share_go.setEnabled(sharing or self.cmb_share_win.count() > 0)
+        self._update_fold_buttons()
+
+    def _share_mode_changed(self, *args):
+        self.share_fill = bool(self.cmb_share_mode.currentData())
+        if self.share_item is not None:
+            self.share_item.fill = self.share_fill
+        self.save_config()
+
+    def _share_cursor_changed(self, on):
+        self.share_cursor = bool(on)
+        self.save_config()
+
+    def share_toggle(self):
+        if self.share_session is not None:
+            self.share_stop()
+            return
+        if self.cmb_share_win.count() == 0:
+            self._share_refresh_list()
+        hwnd = self.cmb_share_win.currentData()
+        if hwnd is None:
+            self._share_note("Choose a window first.", bad=True)
+            return
+        self.share_start(int(hwnd), self.cmb_share_win.currentText())
+
+    def share_start(self, hwnd, title=""):
+        try:
+            import window_share as ws
+        except Exception as e:
+            self._share_note(f"window_share.py was not found next to the program ({e})", bad=True)
+            return
+        if hwnd != 0:
+            ok, why = ws.availability()
+            if not ok:
+                self._share_note(why, bad=True)
+                return
+            exists, _mini = ws.window_state(hwnd)
+            if not exists:
+                self._share_note("That window is not open any more. Press ↻ and choose again.", bad=True)
+                return
+        if self.share_session is not None:
+            self._share_end_session()
+        if self.share_backdrop is None:
+            self.share_backdrop = QGraphicsRectItem(STAGE_X, STAGE_Y, STAGE_W, STAGE_H)
+            self.share_backdrop.setBrush(QBrush(Qt.GlobalColor.black))
+            self.share_backdrop.setPen(QPen(Qt.PenStyle.NoPen))
+            self.share_backdrop.setZValue(49999)
+            self.share_backdrop.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            self.share_item = ShareItem()
+        self.share_item.fill = self.share_fill
+        self.share_item.setPixmap(QPixmap())
+        if self.share_backdrop.scene() is None:
+            self.shared_scene.addItem(self.share_backdrop)
+            self.shared_scene.addItem(self.share_item)
+        sess = ws.ShareSession(hwnd, title, cursor=self.share_cursor)
+        sess.frame_ready.connect(self._share_on_frame)
+        sess.ended.connect(self._share_on_ended)
+        self.share_session, self.share_title = sess, title
+        self._share_note("Starting...")
+        self._share_update_ui()
+        if not sess.start():
+            return                                   # _share_on_ended has cleaned up and told why
+        self._share_timer.start()
+
+    def _share_on_frame(self):
+        sess = self.share_session
+        if sess is None or self.share_item is None:
+            return
+        img = sess.take_frame()
+        if img is not None:
+            self.share_item.set_image(img)
+
+    def _share_on_ended(self, reason):
+        sess = self.sender() if isinstance(self.sender(), QObject) else None
+        if sess is not None and sess is not self.share_session:
+            return                                   # an older session ending after a newer one started
+        self._share_end_session()
+        if reason == "closed":
+            self._share_note("The window was closed, so showing it has stopped.")
+        elif reason == "stopped":
+            self._share_note("")
+        else:
+            self._share_note(f"Could not show this window: {reason}", bad=True)
+
+    def _share_end_session(self):
+        sess, self.share_session = self.share_session, None
+        self._share_timer.stop()
+        if sess is not None:
+            try:
+                sess.frame_ready.disconnect(self._share_on_frame)
+                sess.ended.disconnect(self._share_on_ended)
+            except Exception:
+                pass
+            sess.stop()
+        for it in (self.share_item, self.share_backdrop):
+            if it is not None and it.scene() is not None:
+                it.scene().removeItem(it)
+        self._share_update_ui()
+
+    def share_stop(self):
+        if self.share_session is not None:
+            self._share_end_session()
+            self._share_note("")
+
+    def _share_tick(self):
+        sess = self.share_session
+        if sess is None:
+            return
+        try:
+            import window_share as ws
+            if sess.hwnd:
+                exists, mini = ws.window_state(sess.hwnd)
+                if not exists:
+                    self._share_on_ended_manual("closed")
+                    return
+                if mini:
+                    self._share_note("That window is minimized, so nothing new can be shown. Restore it.", bad=True)
+                    return
+            age = sess.seconds_without_frame()
+            if age > 4 and sess.frames == 0:
+                self._share_note("No picture yet. Some windows cannot be captured; try another one.", bad=True)
+            else:
+                self._share_note(f"Showing: {self.share_title}   ({sess.size[0]}×{sess.size[1]}, no sound)")
+        except Exception:
+            pass
+
+    def _share_on_ended_manual(self, reason):
+        self._share_end_session()
+        self._share_note("The window was closed, so showing it has stopped." if reason == "closed" else "")
+
     # ===== foldable toolbar menus =====
     def toggle_fold(self, key):
         self.ui_folds[key] = not self.ui_folds.get(key, False)
@@ -5442,6 +6280,10 @@ class DirectorApp(QMainWindow):
     def _apply_folds(self):
         self.annotate_strip.setVisible(bool(self.ui_folds.get("annotate")))
         self.blanking_strip.setVisible(bool(self.ui_folds.get("blanking")))
+        so = bool(self.ui_folds.get("share"))
+        self.share_strip.setVisible(so)
+        if so and self.cmb_share_win.count() == 0 and self.share_session is None:
+            self._share_refresh_list()
         self._update_fold_buttons()
 
     def _update_fold_buttons(self):
@@ -5452,6 +6294,10 @@ class DirectorApp(QMainWindow):
         self.btn_fold_blanking.setText("🔳 Blanking " + ("▾" if bo else "▸") + (" ●" if self.blanking_active() else ""))
         self.btn_fold_annotate.setStyleSheet(ACTIVE_BTN_STYLE if ao else INACTIVE_BTN_STYLE)
         self.btn_fold_blanking.setStyleSheet(ACTIVE_BTN_STYLE if bo else INACTIVE_BTN_STYLE)
+        so, sharing = bool(self.ui_folds.get("share")), self.share_session is not None
+        self.btn_fold_share.setText("🖥 Share " + ("▾" if so else "▸") + (" ● LIVE" if sharing else ""))
+        self.btn_fold_share.setStyleSheet("background-color: #c62828; color: white; font-weight: bold;" if sharing
+                                          else (ACTIVE_BTN_STYLE if so else INACTIVE_BTN_STYLE))
 
     # ===== blanking on/off =====
     def blanking_active(self):
@@ -5588,6 +6434,10 @@ class DirectorApp(QMainWindow):
             "blanking_all_scenes": self.blanking_all_scenes,
             "fit_projector": self.fit_projector,
             "fast_quickfire": self.fast_quickfire,
+            "qf_channel_map": self.qf_channel_map,
+            "share_fill": self.share_fill,
+            "share_cursor": self.share_cursor,
+            "window": self._window_state_dict() or self.config.get("window"),
             "lights": self.lights_config,
             "transcribe": self.transcribe_config,
             "ui_folds": dict(self.ui_folds),
@@ -5793,11 +6643,11 @@ class DirectorApp(QMainWindow):
     def _resolve_layout_visual_path(self, o):
         fn = o.get('file', '')
         p = resolve_path(o.get('path')) if o.get('path') else None
-        if p and os.path.exists(p):
+        if p and _exists(p):
             return p
         for cand in (os.path.join(self.scene_path, "visuals", fn),
                      (self.linked_assets.get('visuals') or {}).get(fn)):
-            if cand and os.path.exists(cand):
+            if cand and _exists(cand):
                 return cand
         return p
 
@@ -6030,7 +6880,8 @@ class DirectorApp(QMainWindow):
             disk_files = []
             if os.path.exists(path):
                 try:
-                    disk_files = sorted([f for f in os.listdir(path) if os.path.isfile(os.path.join(path, f))])
+                    with os.scandir(path) as it:          # file flags come with the listing: no extra file-system call per file
+                        disk_files = sorted([e.name for e in it if e.is_file()])
                 except:
                     disk_files = []
                 if sub == "layouts":
@@ -6123,7 +6974,7 @@ class DirectorApp(QMainWindow):
         for o in visuals:
             try:
                 res = self._resolve_layout_visual_path(o)
-                if res and os.path.exists(res) and \
+                if res and _exists(res) and \
                         os.path.normcase(os.path.normpath(os.path.dirname(res))) != own:
                     name = o.get('file') or os.path.basename(res)
                     if name not in out:
@@ -6133,6 +6984,8 @@ class DirectorApp(QMainWindow):
         return out
 
     def _mark_layouts_with_linked_visuals(self):
+        global _EXISTS_MEMO
+        _EXISTS_MEMO = {}          # many layouts use the same visuals: look each file up on disk once
         try:
             for i in range(self.layout_list.count()):
                 it = self.layout_list.item(i)
@@ -6141,6 +6994,8 @@ class DirectorApp(QMainWindow):
                 it.setToolTip(("Uses linked visuals: " + ", ".join(names)) if names else "")
         except Exception as ex:
             logging.warning(f"Could not mark layouts with linked visuals: {ex}")
+        finally:
+            _EXISTS_MEMO = None
 
     # ===== scripts: running in the background, list management =====
     def run_hue_script(self):
@@ -6875,6 +7730,8 @@ class DirectorApp(QMainWindow):
             logging.warning(f"Audio log start state failed: {e}")
 
         self._rec_timer.start(500)
+        self.recorder.level = 0.0
+        self._rec_meter_timer.start()
         self.btn_rec_start.setEnabled(False)
         self.btn_rec_start.setVisible(False)
         self.rec_live.setVisible(True)
@@ -6912,6 +7769,8 @@ class DirectorApp(QMainWindow):
         self._save_markers()
         self.recorder.stop()
         self._rec_timer.stop()
+        self._rec_meter_timer.stop()
+        self.rec_meter.set_peak(0.0)
         self._save_markers()
         self.lbl_rec_time.setText("00:00:00")
         self.btn_rec_start.setEnabled(True)
@@ -6997,6 +7856,10 @@ class DirectorApp(QMainWindow):
             except Exception as e:
                 logging.warning(f"Failed to save markers: {e}")
 
+    def _update_rec_meter(self):
+        pk, self.recorder.level = self.recorder.level, 0.0
+        self.rec_meter.set_peak(0.0 if self.recorder.is_paused else pk)
+
     def _update_rec_display(self):
         if self.recorder.is_recording and not self.recorder.is_paused:
             e = int(self.recorder.elapsed)
@@ -7039,8 +7902,11 @@ if __name__ == "__main__":
     _ico = _resource_path("assets/icon.png") or _resource_path("assets/icon.ico")
     if _ico:
         app.setWindowIcon(QIcon(_ico))
+    _startup_mark("QApplication ready")
     window = DirectorApp();
     window.show();
+    _startup_mark("window shown")
+    QTimer.singleShot(0, lambda: _startup_mark("first events processed, window usable"))
 
     def _qf_shutdown():
         try:

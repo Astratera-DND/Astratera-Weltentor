@@ -27,6 +27,14 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
 
+      # "Show window on projector" (window_share.py). Installed WITHOUT its dependencies on purpose:
+      # the package lists OpenCV (~50 MB) which the program never uses. numpy comes from requirements-dev.txt.
+      - name: Install the window-capture package (no OpenCV)
+        run: python -m pip install windows-capture --no-deps
+
+      - name: Check that the window capture is usable
+        run: python -c "import window_share, sys; ok, why = window_share.availability(); print(ok, why); sys.exit(0 if ok else 1)"
+
       - name: Download portable VLC (libvlc is bundled so users don't have to install VLC)
         run: python tools/fetch_vlc.py
 
@@ -45,6 +53,12 @@ jobs:
             --hidden-import quickfire_engine `
             --hidden-import lights `
             --hidden-import light_designer `
+            --hidden-import twinkly `
+            --hidden-import sequencer `
+            --hidden-import sequencer_core `
+            --hidden-import window_share `
+            --hidden-import windows_capture `
+            --exclude-module cv2 `
             --hidden-import transcriber `
             --hidden-import transcribe_dialog `
             --hidden-import vocab `
